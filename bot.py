@@ -2356,14 +2356,16 @@ def receive_name(message):
 
 
     # =====================================================
-    # CREATE WORDPRESS QUICK NOTE
+    # CREATE QUICK NOTE ON UNDERGROUND-LIBRARY.COM
     # =====================================================
 
-    WORDPRESS_URL = "https://erobooks.online/wp-json/quick-post/v1/create"
+    WORDPRESS_URL = "https://underground-library.com/wp-json/cosplay-gallery/v1/quick-note"
 
     WORDPRESS_API_KEY = os.getenv("WORDPRESS_API_KEY", "").strip()
 
     wordpress_data = {
+        # IMPORTANT: The web Note name is exactly the same name entered
+        # for this Telegram link. No prefix/suffix or transformation.
         "title": link_name,
         "url": link,
         "media_id": media_id
@@ -2378,12 +2380,12 @@ def receive_name(message):
             WORDPRESS_URL,
             json=wordpress_data,
             headers={
-                "X-Quick-Post-Key": WORDPRESS_API_KEY
+                "X-Quick-Note-Key": WORDPRESS_API_KEY
             },
             timeout=20
         )
 
-        if response.status_code == 200:
+        if response.status_code in (200, 201):
 
             result = response.json()
 
@@ -2391,24 +2393,27 @@ def receive_name(message):
 
                 wordpress_success = True
 
-                wordpress_post_url = result.get("post_url")
+                wordpress_post_url = (
+                    result.get("note_url")
+                    or result.get("post_url")
+                )
 
                 print(
-                    "WordPress post created:",
+                    "Quick Note created:",
                     wordpress_post_url
                 )
 
             else:
 
                 print(
-                    "WordPress API error:",
+                    "Quick Note API error:",
                     result
                 )
 
         else:
 
             print(
-                "WordPress HTTP error:",
+                "Quick Note HTTP error:",
                 response.status_code,
                 response.text
             )
@@ -2416,7 +2421,7 @@ def receive_name(message):
     except Exception as e:
 
         print(
-            "WordPress connection error:",
+            "Quick Note connection error:",
             e
         )
 
