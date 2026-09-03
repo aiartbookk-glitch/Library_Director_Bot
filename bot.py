@@ -1084,6 +1084,11 @@ for admin_id in ADMIN_IDS:
                     "Create backup ZIP"
                 ),
                 BotCommand(
+                    "restore",
+                    "Restore backup ZIP"
+                ),
+                
+                BotCommand(
                     "stats",
                     "Show bot statistics"
                 )
@@ -2745,7 +2750,340 @@ def view_data(message):
         message.chat.id
     )
 
+# =========================================================
+# RESTORE BACKUP
+# =========================================================
 
+@bot.message_handler(commands=['restore'])
+def restore_backup_command(message):
+
+    if not admin_only(message):
+        return
+
+    bot.send_message(
+        message.chat.id,
+        "♻️ Gửi file bot_backup_*.zip cần khôi phục.\n\n"
+        "⚠️ Database hiện tại sẽ được backup trước khi khôi phục.\n"
+        "Gửi /cancel để hủy."
+    )
+
+    bot.register_next_step_handler(
+        message,
+        receive_restore_backup
+    )
+
+
+def receive_restore_backup(message):
+
+    if not is_admin(message.from_user.id):
+        return
+
+    # HỦY RESTORE
+    if message.text and message.text.strip().lower() == "/cancel":
+        bot.send_message(
+            message.chat.id,
+            "❌ Đã hủy khôi phục."
+        )
+        return
+
+    # PHẢI LÀ FILE ZIP
+    if not message.document:
+        bot.send_message(
+            message.chat.id,
+            "❌ Vui lòng gửi file backup ZIP."
+        )
+        return
+
+    file_name = (
+        message.document.file_name
+        or ""
+    )
+
+    if not file_name.lower().endswith(".zip"):
+        bot.send_message(
+            message.chat.id,
+            "❌ File không phải ZIP."
+        )
+        return
+
+    timestamp = datetime.now(
+        timezone.utc
+    ).strftime("%Y-%m-%d_%H-%M-%S")
+
+    upload_zip = os.path.join(
+        BACKUP_DIR,
+        f".restore_upload_{timestamp}.zip"
+    )
+
+    candidate_db = os.path.join(
+        BACKUP_DIR,
+        f".restore_candidate_{timestamp}.db"
+    )
+
+    try:
+
+        # =====================================================
+        # DOWNLOAD BACKUP FROM TELEGRAM
+        # =====================================================
+
+        bot.send_message(
+            message.chat.id,
+            "⏳ Đang tải và kiểm tra backup..."
+        )
+
+        telegram_file = bot.get_file(
+            message.document.file_id
+        )
+
+        downloaded = bot.download_file(
+            telegram_file.file_path
+        )
+
+        with open(
+            upload_zip,
+            "wb"
+        ) as f:
+            f.write(downloaded)
+
+        # =====================================================
+        # CHECK ZIP
+        # =====================================================
+
+        with ZipFile(
+            upload_zip,
+            "r"
+        ) as archive:
+
+            names = set(
+                archive.namelist()
+            )
+
+            if "bot.db" not in names:
+                raise ValueError(
+                    "Backup không có bot.db"
+                )
+
+            # Extract bot.db only
+            with archive.open(
+                "bot.db"
+            ) as source:
+
+                with open(
+                    candidate_db,
+                    "wb"
+                ) as target:
+
+                    while True:
+
+                        chunk = source.read(
+                            1024 * 1024
+                        )
+
+                        if not chunk:
+                            break
+
+                        target.write(chunk)
+
+            # Optional backup files
+            optional_files = {}
+
+            for name in [
+                "data.json",
+                "force_channels.json",
+                ".json_migrated_to_sqlite"
+            ]:
+
+                if name in names:
+                    optional_files[name] = (
+                        archive.read(name)
+                    )
+
+        # =====================================================
+        # VERIFY SQLITE
+        # =====================================================
+
+        test_conn = sqlite3.connect(
+            candidate_db
+        )
+
+        try:
+
+            integrity = test_conn.execute(
+                "PRAGMA integrity_check"
+            ).fetchone()[0]
+
+            if integrity != "ok":
+                raise ValueError(
+                    f"SQLite integrity failed: {integrity}"
+                )
+
+            tables = {
+                row[0]
+                for row in test_conn.execute(
+                    """
+                    SELECT name
+                    FROM sqlite_master
+                    WHERE type='table'
+                    """
+                ).fetchall()
+            }
+
+            required_tables = {
+                "links",
+                "files",
+                "users",
+                "download_history",
+                "settings"
+            }
+
+            missing_tables = (
+                required_tables - tables
+            )
+
+            if missing_tables:
+                raise ValueError(
+                    "Backup thiếu bảng: "
+                    + ", ".join(
+                        sorted(missing_tables)
+                    )
+                )
+
+        finally:
+            test_conn.close()
+
+        # =====================================================
+        # CREATE SAFETY BACKUP OF CURRENT DATABASE
+        # =====================================================
+
+        safety_backup = None
+
+        try:
+
+            safety_backup = (
+                create_full_backup_zip()
+            )
+
+            print(
+                "Pre-restore backup:",
+                safety_backup
+            )
+
+        except Exception as exc:
+
+            print(
+                "Could not create "
+                "pre-restore backup:",
+                exc
+            )
+
+        # =====================================================
+        # RESTORE
+        # =====================================================
+
+        with DB_LOCK:
+
+            # Remove old WAL files
+            for sidecar in [
+                DB_FILE + "-wal",
+                DB_FILE + "-shm"
+            ]:
+
+                try:
+                    os.remove(sidecar)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    pass
+
+            # Atomic database replacement
+            os.replace(
+                candidate_db,
+                DB_FILE
+            )
+
+            # Restore optional files
+            destination_map = {
+                "data.json":
+                    LEGACY_DATA_FILE,
+
+                "force_channels.json":
+                    FORCE_FILE,
+
+                ".json_migrated_to_sqlite":
+                    os.path.join(
+                        DATA_DIR,
+                        ".json_migrated_to_sqlite"
+                    )
+            }
+
+            for name, data in (
+                optional_files.items()
+            ):
+
+                destination = (
+                    destination_map[name]
+                )
+
+                tmp_destination = (
+                    destination + ".restore_tmp"
+                )
+
+                with open(
+                    tmp_destination,
+                    "wb"
+                ) as f:
+                    f.write(data)
+
+                os.replace(
+                    tmp_destination,
+                    destination
+                )
+
+        # =====================================================
+        # FINAL DATABASE CHECK
+        # =====================================================
+
+        if not database_health_check():
+            raise RuntimeError(
+                "Database restore xong "
+                "nhưng health check thất bại."
+            )
+
+        bot.send_message(
+            message.chat.id,
+            "✅ KHÔI PHỤC THÀNH CÔNG.\n\n"
+            "Database và dữ liệu backup "
+            "đã được phục hồi."
+        )
+
+        print(
+            f"Restore completed from: "
+            f"{file_name}"
+        )
+
+    except Exception as exc:
+
+        print(
+            f"Restore error: {exc!r}"
+        )
+
+        bot.send_message(
+            message.chat.id,
+            "❌ Khôi phục thất bại.\n\n"
+            f"Lỗi: {exc}"
+        )
+
+    finally:
+
+        try:
+            os.remove(upload_zip)
+        except OSError:
+            pass
+
+        try:
+            os.remove(candidate_db)
+        except OSError:
+            pass
 # =========================================================
 # START BOT
 # =========================================================
