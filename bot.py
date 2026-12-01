@@ -2432,6 +2432,8 @@ def receive_name(message):
 
 
     # =====================================================
+   
+    # =====================================================
     # CREATE GETLINK
     # =====================================================
 
@@ -2441,30 +2443,39 @@ def receive_name(message):
 
         GETLINK_API_KEY = os.getenv("GETLINK_API_KEY")
 
-        GETLINK_API_URL = "https://vuotlink.xyz/api/"
+        GETLINK_API_URL = "https://vuotlink.im/api"
+
+        GETLINK_DOMAIN = "underground-library.click"
 
         getlink_params = {
             "api": GETLINK_API_KEY,
+            "domain": GETLINK_DOMAIN,
             "url": wordpress_post_url,
             "alias": link_name
         }
 
         try:
 
+            if not GETLINK_API_KEY:
+                raise ValueError("Missing GETLINK_API_KEY")
+
             getlink_response = requests.get(
-    GETLINK_API_URL,
-    params=getlink_params,
-    headers={
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/151.0.0.0 Safari/537.36"
-    },
-    timeout=20
-)
+                GETLINK_API_URL,
+                params=getlink_params,
+                headers={
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/151.0.0.0 Safari/537.36"
+                },
+                timeout=20
+            )
 
             if getlink_response.status_code == 200:
 
                 getlink_result = getlink_response.json()
 
-                if getlink_result.get("status") == "success":
+                if (
+                    getlink_result.get("status") == "success"
+                    and getlink_result.get("shortenedUrl")
+                ):
 
                     getlink_url = getlink_result.get(
                         "shortenedUrl"
@@ -2479,22 +2490,21 @@ def receive_name(message):
 
                     print(
                         "GetLink API error:",
-                        getlink_result
+                        getlink_result.get("status")
                     )
 
             else:
 
                 print(
                     "GetLink HTTP error:",
-                    getlink_response.status_code,
-                    getlink_response.text
+                    getlink_response.status_code
                 )
 
         except Exception as e:
 
             print(
                 "GetLink connection error:",
-                e
+                type(e).__name__
             )
 
 
@@ -2531,8 +2541,8 @@ def receive_name(message):
             disable_web_page_preview=True
         )
 
-
     del upload_sessions[user_id]
+
 
 # =========================================================
 # HANDLE MEDIA
